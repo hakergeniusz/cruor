@@ -1,0 +1,171 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+            archive: blood-0.0.26-linux-x86_64.tar.gz
+            suffix: x86_64-linux-gnu
+            kind: tar
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            archive: blood-0.0.26-linux-arm64.tar.gz
+            suffix: aarch64-linux-gnu
+            kind: tar
+          - name: macos-arm64
+            os: macos-15
+            archive: blood-0.0.26-macos-arm64.tar.gz
+            suffix: aarch64-macos
+            kind: tar
+          - name: macos-x86_64
+            os: macos-15
+            archive: blood-0.0.26-macos-arm64.tar.gz
+            suffix: x86_64-macos
+            kind: tar
+            target: macos-x64
+          - name: windows-x86_64
+            os: windows-latest
+            archive: blood-0.0.26-windows-x86_64.zip
+            suffix: x86_64-windows
+            kind: zip
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Download Blood toolchain (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          mkdir -p toolchain
+          curl -fsSL -o /tmp/blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v0.0.26/${{ matrix.archive }}"
+          tar -xzf /tmp/blood.tar.gz -C toolchain
+          ls -la toolchain
+
+      - name: Download Blood toolchain (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path toolchain | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.26/${{ matrix.archive }}" -OutFile toolchain.zip
+          Expand-Archive -Path toolchain.zip -DestinationPath toolchain -Force
+          Get-ChildItem toolchain
+
+      - name: Install LLVM (Windows if missing)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm --no-progress -y
+            $llvm = "C:\Program Files\LLVM\bin"
+            if (Test-Path $llvm) {
+              $llvm | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - name: Build (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          MATRIX_TARGET: ${{ matrix.target }}
+        run: |
+          export PATH="$PWD/toolchain:$PATH"
+          export BLOOD_STD_STORE="$PWD/toolchain/std-store"
+          export BLOOD_CACHE_DIR="$PWD/.blood-cache"
+          if [ -n "$MATRIX_TARGET" ]; then
+            blood build --release cruor.main --target "$MATRIX_TARGET" -o cruor
+          else
+            blood test --release
+            blood build --release cruor.main -o cruor
+          fi
+          file cruor
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $blood = Get-ChildItem -Path toolchain -Recurse -Filter blood.exe | Select-Object -First 1
+          $toolDir = Split-Path -Parent $blood.FullName
+          $stdDir = Get-ChildItem -Path toolchain -Recurse -Directory -Filter std-store | Select-Object -First 1
+          $env:PATH = "$toolDir;$env:PATH"
+          $env:BLOOD_STD_STORE = $stdDir.FullName
+          $env:BLOOD_CACHE_DIR = "$PWD\.blood-cache"
+          blood test --release
+          blood build --release cruor.main -o cruor.exe
+          Get-Item cruor.exe
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            ver="${GITHUB_REF_NAME#v}"
+          else
+            ver="$(sed -n 's/^const VERSION: str = "\([^"]*\)"/\1/p' src/main.blood | head -n1)"
+          fi
+          pkg="cruor-${ver}"
+          asset="cruor-${ver}-${{ matrix.suffix }}.tar.gz"
+          mkdir -p "$pkg"
+          cp cruor LICENSE-MIT LICENSE-APACHE NOTICE README.md "$pkg/"
+          tar -czf "$asset" "$pkg"
+          echo "ASSET=$asset" >> "$GITHUB_ENV"
+          ls -lh "$asset"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $ver = "${{ github.ref_name }}".TrimStart("v")
+          } else {
+            $line = Select-String -Path src/main.blood -Pattern 'const VERSION: str = "([^"]+)"' | Select-Object -First 1
+            $ver = $line.Matches[0].Groups[1].Value
+          }
+          $pkg = "cruor-$ver"
+          $asset = "cruor-$ver-${{ matrix.suffix }}.zip"
+          New-Item -ItemType Directory -Force -Path $pkg | Out-Null
+          Copy-Item cruor.exe,LICENSE-MIT,LICENSE-APACHE,NOTICE,README.md -Destination $pkg
+          Compress-Archive -Path $pkg -DestinationPath $asset -Force
+          "ASSET=$asset" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Get-Item $asset
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cruor-${{ matrix.name }}
+          path: cruor-*.*
+          if-no-files-found: error
+
+  release:
+    name: Publish release assets
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload assets to GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true

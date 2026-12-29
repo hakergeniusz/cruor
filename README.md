@@ -17,13 +17,19 @@ blood build --release cruor.main -o cruor
 
 ## Install
 
-Prebuilt Linux x86_64 binaries are attached to the
+Prebuilt binaries are attached to the
 [releases](https://github.com/hakergeniusz/cruor/releases):
 
+- Linux x86_64: `cruor-0.1.1-x86_64-linux-gnu.tar.gz`
+- Linux aarch64: `cruor-0.1.1-aarch64-linux-gnu.tar.gz`
+- macOS arm64: `cruor-0.1.1-aarch64-macos.tar.gz`
+- macOS x86_64: `cruor-0.1.1-x86_64-macos.tar.gz`
+- Windows x86_64: `cruor-0.1.1-x86_64-windows.zip`
+
 ```sh
-curl -LO https://github.com/hakergeniusz/cruor/releases/download/v0.1.0/cruor-0.1.0-x86_64-linux-gnu.tar.gz
-tar -xzf cruor-0.1.0-x86_64-linux-gnu.tar.gz
-install -Dm755 cruor-0.1.0/cruor ~/.local/bin/cruor
+curl -LO https://github.com/hakergeniusz/cruor/releases/download/v0.1.1/cruor-0.1.1-x86_64-linux-gnu.tar.gz
+tar -xzf cruor-0.1.1-x86_64-linux-gnu.tar.gz
+install -Dm755 cruor-0.1.1/cruor ~/.local/bin/cruor
 ```
 
 ## Usage
@@ -66,6 +72,5 @@ cruor --streaming simple .
 
 ## License
 
-The Blood rewrite is licensed under MITNC-1.0 (see `LICENSE`). tokei's
-language database and behavior remain under MIT OR Apache-2.0; notices are in
-`NOTICE` and `LICENSES/`.
+Cruor is licensed under **MIT OR Apache-2.0** (see `LICENSE-MIT` and
+`LICENSE-APACHE`), matching upstream tokei. See `NOTICE` for attribution.
