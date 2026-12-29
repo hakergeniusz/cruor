@@ -55,19 +55,24 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          mkdir -p toolchain
-          curl -fsSL -o /tmp/blood.tar.gz "https://github.com/anomalyco/blood/releases/download/v0.0.26/${{ matrix.archive }}"
-          tar -xzf /tmp/blood.tar.gz -C toolchain
-          ls -la toolchain
+          tool="$RUNNER_TEMP/blood-toolchain"
+          mkdir -p "$tool"
+          curl -fsSL -o "$RUNNER_TEMP/blood.tar.gz" "https://github.com/anomalyco/blood/releases/download/v0.0.26/${{ matrix.archive }}"
+          tar -xzf "$RUNNER_TEMP/blood.tar.gz" -C "$tool"
+          echo "BLOOD_TOOLCHAIN=$tool" >> "$GITHUB_ENV"
+          ls -la "$tool"
 
       - name: Download Blood toolchain (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path toolchain | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.26/${{ matrix.archive }}" -OutFile toolchain.zip
-          Expand-Archive -Path toolchain.zip -DestinationPath toolchain -Force
-          Get-ChildItem toolchain
+          $tool = Join-Path $env:RUNNER_TEMP "blood-toolchain"
+          New-Item -ItemType Directory -Force -Path $tool | Out-Null
+          $zip = Join-Path $env:RUNNER_TEMP "blood-toolchain.zip"
+          Invoke-WebRequest -Uri "https://github.com/anomalyco/blood/releases/download/v0.0.26/${{ matrix.archive }}" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $tool -Force
+          "BLOOD_TOOLCHAIN=$tool" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Get-ChildItem $tool
 
       - name: Install LLVM (Windows if missing)
         if: runner.os == 'Windows'
@@ -87,8 +92,8 @@ jobs:
         env:
           MATRIX_TARGET: ${{ matrix.target }}
         run: |
-          export PATH="$PWD/toolchain:$PATH"
-          export BLOOD_STD_STORE="$PWD/toolchain/std-store"
+          export PATH="$BLOOD_TOOLCHAIN:$PATH"
+          export BLOOD_STD_STORE="$BLOOD_TOOLCHAIN/std-store"
           export BLOOD_CACHE_DIR="${RUNNER_TEMP:-/tmp}/blood-cache"
           if [ -n "$MATRIX_TARGET" ]; then
             blood build --release cruor.main --target "$MATRIX_TARGET" -o cruor
@@ -102,9 +107,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $blood = Get-ChildItem -Path toolchain -Recurse -Filter blood.exe | Select-Object -First 1
+          $blood = Get-ChildItem -Path $env:BLOOD_TOOLCHAIN -Recurse -Filter blood.exe | Select-Object -First 1
           $toolDir = Split-Path -Parent $blood.FullName
-          $stdDir = Get-ChildItem -Path toolchain -Recurse -Directory -Filter std-store | Select-Object -First 1
+          $stdDir = Get-ChildItem -Path $env:BLOOD_TOOLCHAIN -Recurse -Directory -Filter std-store | Select-Object -First 1
           $env:PATH = "$toolDir;$env:PATH"
           $env:BLOOD_STD_STORE = $stdDir.FullName
           $env:BLOOD_CACHE_DIR = Join-Path $env:RUNNER_TEMP "blood-cache"
