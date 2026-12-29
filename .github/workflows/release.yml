@@ -89,7 +89,7 @@ jobs:
         run: |
           export PATH="$PWD/toolchain:$PATH"
           export BLOOD_STD_STORE="$PWD/toolchain/std-store"
-          export BLOOD_CACHE_DIR="$PWD/.blood-cache"
+          export BLOOD_CACHE_DIR="${RUNNER_TEMP:-/tmp}/blood-cache"
           if [ -n "$MATRIX_TARGET" ]; then
             blood build --release cruor.main --target "$MATRIX_TARGET" -o cruor
           else
@@ -107,7 +107,7 @@ jobs:
           $stdDir = Get-ChildItem -Path toolchain -Recurse -Directory -Filter std-store | Select-Object -First 1
           $env:PATH = "$toolDir;$env:PATH"
           $env:BLOOD_STD_STORE = $stdDir.FullName
-          $env:BLOOD_CACHE_DIR = "$PWD\.blood-cache"
+          $env:BLOOD_CACHE_DIR = Join-Path $env:RUNNER_TEMP "blood-cache"
           blood test --release
           blood build --release cruor.main -o cruor.exe
           Get-Item cruor.exe
