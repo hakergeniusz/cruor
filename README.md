@@ -27,9 +27,11 @@ Prebuilt binaries are attached to the
 - Windows x86_64: `cruor-0.1.1-x86_64-windows.zip`
 
 ```sh
-curl -LO https://github.com/hakergeniusz/cruor/releases/download/v0.1.1/cruor-0.1.1-x86_64-linux-gnu.tar.gz
-tar -xzf cruor-0.1.1-x86_64-linux-gnu.tar.gz
+asset=cruor-0.1.1-x86_64-linux-gnu.tar.gz
+curl -fL -o "$asset" "https://github.com/hakergeniusz/cruor/releases/download/v0.1.1/$asset"
+tar -xzf "$asset"
 install -Dm755 cruor-0.1.1/cruor ~/.local/bin/cruor
+cruor .
 ```
 
 ## Usage
