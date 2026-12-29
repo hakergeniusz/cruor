@@ -15,6 +15,17 @@ blood build --release cruor.main -o cruor
 ./cruor .
 ```
 
+## Install
+
+Prebuilt Linux x86_64 binaries are attached to the
+[releases](https://github.com/hakergeniusz/cruor/releases):
+
+```sh
+curl -LO https://github.com/hakergeniusz/cruor/releases/download/v0.1.0/cruor-0.1.0-x86_64-linux-gnu.tar.gz
+tar -xzf cruor-0.1.0-x86_64-linux-gnu.tar.gz
+install -Dm755 cruor-0.1.0/cruor ~/.local/bin/cruor
+```
+
 ## Usage
 
 ```sh
