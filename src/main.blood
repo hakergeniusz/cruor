@@ -65,6 +65,28 @@ pub struct LangIndex {
     pub langs: Vec<LangDef> = []
 }
 
+pub struct WorkJob {
+    pub path: str = ""
+    pub li: u64 = 0u64
+}
+
+@derive(Copy)
+pub struct ChildCount {
+    pub li: u64 = 0u64
+    pub files: u64 = 0u64
+    pub code: u64 = 0u64
+    pub comments: u64 = 0u64
+    pub blanks: u64 = 0u64
+}
+
+pub struct FileResult {
+    pub counted: bool = false
+    pub code: u64 = 0u64
+    pub comments: u64 = 0u64
+    pub blanks: u64 = 0u64
+    pub children: Vec<ChildCount> = []
+}
+
 priv fn out(s: str) needs { std.sys.Stdio } {
     let b = std.bytes.of_str(s)
     let _ = try { std.sys.Stdio.write_out(b.view_of())? } catch { std.sys.IoError { .. } => () }
@@ -152,7 +174,7 @@ fn shebang_lang(idx: LangIndex, text: str) -> Option<u64> {
     .None
 }
 
-fn detect_lang(idx: LangIndex, path: str, text: str) -> Option<u64> {
+fn detect_lang_path(idx: LangIndex, path: str) -> Option<u64> {
     let base = basename(path)
     let lower_base = std.text.ascii_lower_str(base)
     let full_lower = std.text.ascii_lower_str(path)
@@ -168,7 +190,24 @@ fn detect_lang(idx: LangIndex, path: str, text: str) -> Option<u64> {
         let hit = idx.ext.lookup(ext)
         if hit is .Some(v) { return .Some(v) }
     }
-    shebang_lang(idx, text)
+    .None
+}
+
+fn has_bytes(hay: [u8], needle: [u8]) -> bool {
+    let n = needle.len()
+    if n == 0u64 || hay.len() < n { return false }
+    let i: u64 = 0u64
+    while i + n <= hay.len() {
+        let j: u64 = 0u64
+        let ok = true
+        while j < n {
+            if hay[i + j] != needle[j] { ok = false; break }
+            j += 1u64
+        }
+        if ok { return true }
+        i += 1u64
+    }
+    false
 }
 
 fn type_allowed(opts: Options, lang: LangDef) -> bool {
@@ -302,48 +341,75 @@ fn merge_child(mut total: Total, child: ChildStat) {
     total.children.push(child.clone())
 }
 
-priv fn process_file(mut r: Runner, opts: Options, idx: LangIndex, path: str) needs { std.sys.Fs } {
-    if excluded(opts, path) { return }
-    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return }
-    let text = std.text.from_utf8_lossy(data)
-    let found = detect_lang(idx, path, text)
-    let li = match found {
-        .Some(v) => v,
-        .None => return,
+fn merge_child_count(mut total: Total, idx: LangIndex, cc: ChildCount) {
+    let cl = idx.langs[cc.li]
+    let child = ChildStat {
+        key: cl.key.clone(), name: cl.name.clone(), lang_idx: cc.li,
+        files: cc.files, code: cc.code, comments: cc.comments, blanks: cc.blanks,
     }
-    let lang = idx.langs[li]
-    if !type_allowed(opts, lang) { return }
-    let analysis = analyze_text(text, lang, idx)
-    let stats = analysis.stats
-    let lines = stats.code + stats.comments + stats.blanks
-    let row = ReportRow { path: path.clone(), lines, code: stats.code, comments: stats.comments, blanks: stats.blanks }
+    merge_child(mut total, child)
+}
+
+fn merge_result(mut r: Runner, idx: LangIndex, job: WorkJob, res: FileResult) {
+    if !res.counted { return }
+    let lang = idx.langs[job.li]
+    let lines = res.code + res.comments + res.blanks
+    let row = ReportRow { path: job.path.clone(), lines, code: res.code, comments: res.comments, blanks: res.blanks }
     match r.order.lookup(lang.key.clone()) {
         .Some(ti) => {
             let i = ti
             r.totals[i].files += 1u64
             r.totals[i].lines += lines
-            r.totals[i].code += stats.code
-            r.totals[i].comments += stats.comments
-            r.totals[i].blanks += stats.blanks
+            r.totals[i].code += res.code
+            r.totals[i].comments += res.comments
+            r.totals[i].blanks += res.blanks
             r.totals[i].reports.push(row)
-            for child in analysis.children {
-                merge_child(mut r.totals[i], child)
+            for cc in res.children {
+                merge_child_count(mut r.totals[i], idx, cc)
             }
         }
         .None => {
             let ti = r.totals.len()
             let new_total = Total {
-                key: lang.key.clone(), name: lang.name.clone(), lang_order: li, files: 1u64,
-                lines, code: stats.code, comments: stats.comments, blanks: stats.blanks,
-                reports: [row], children: analysis.children.clone(),
+                key: lang.key.clone(), name: lang.name.clone(), lang_order: job.li, files: 1u64,
+                lines, code: res.code, comments: res.comments, blanks: res.blanks,
+                reports: [row], children: [],
             }
             r.totals.push(new_total)
             r.order.insert(lang.key.clone(), ti)
+            for cc in res.children {
+                merge_child_count(mut r.totals[ti], idx, cc)
+            }
         }
     }
 }
 
-priv fn walk(mut r: Runner, opts: Options, idx: LangIndex, path: str, base_rules: Vec<IgnoreRule>) needs { std.sys.Fs } {
+priv fn shebang_prefix(path: str) -> str needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlock)? } catch { std.sys.IoError { .. } => return "" }
+    defer std.sys.Fs.close_quiet(move fd)
+    let buf = std.bytes.Bytes.new()
+    let _ = try { std.sys.Fs.read_some(fd, mut buf)? } catch { std.sys.IoError { .. } => return "" }
+    let v = buf.into_vec()
+    let n = if v.len() < 128u64 { v.len() } else { 128u64 }
+    std.text.from_utf8_lossy(v[0u64..n].clone())
+}
+
+priv fn collect_file(opts: Options, idx: LangIndex, path: str, mut jobs: Vec<WorkJob>) needs { std.sys.Fs } {
+    if excluded(opts, path) { return }
+    let found = detect_lang_path(idx, path)
+    let li = if found is .Some(v) {
+        v
+    } else {
+        let prefix = shebang_prefix(path)
+        let sh = shebang_lang(idx, prefix)
+        if sh is .Some(sv) { sv } else { return }
+    }
+    let lang = idx.langs[li]
+    if !type_allowed(opts, lang) { return }
+    jobs.push(WorkJob { path: path.clone(), li })
+}
+
+priv fn walk(opts: Options, idx: LangIndex, path: str, base_rules: Vec<IgnoreRule>, mut jobs: Vec<WorkJob>) needs { std.sys.Fs } {
     let rules: Vec<IgnoreRule> = if opts.no_ignore { [] } else { load_ignore(path, move base_rules.clone()) }
     let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => return }
     for e in entries {
@@ -354,19 +420,78 @@ priv fn walk(mut r: Runner, opts: Options, idx: LangIndex, path: str, base_rules
         if name == ".git" || name == ".hg" || name == ".svn" { continue }
         if is_ignored(rules.clone(), full, is_dir) { continue }
         match e.kind {
-            .Dir => walk(mut r, opts, idx, full, rules.clone()),
-            .File => process_file(mut r, opts, idx, full),
+            .Dir => walk(opts, idx, full, rules.clone(), mut jobs),
+            .File => collect_file(opts, idx, full, mut jobs),
             _ => (),
         }
     }
 }
 
-priv fn run_input(mut r: Runner, opts: Options, idx: LangIndex, path: str) needs { std.sys.Fs } {
+priv fn collect_input(opts: Options, idx: LangIndex, path: str, mut jobs: Vec<WorkJob>) needs { std.sys.Fs } {
     let st = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => return }
     match st.kind {
-        .Dir => walk(mut r, opts, idx, path, []),
-        .File => process_file(mut r, opts, idx, path),
+        .Dir => walk(opts, idx, path, [], mut jobs),
+        .File => collect_file(opts, idx, path, mut jobs),
         _ => (),
+    }
+}
+
+fn count_job(job: WorkJob, idx: LangIndex, toks: Vec<FastLang>) -> FileResult needs { std.sys.Fs } {
+    let res = FileResult {}
+    let data = try { std.sys.Fs.read(job.path)? } catch { std.sys.IoError { .. } => return res }
+    let lang = idx.langs[job.li]
+    let has_doc = lang.key == "Rust" && (has_bytes(data, b"///") || has_bytes(data, b"//!"))
+    let has_fence = (lang.key == "Markdown" || lang.key == "UnrealDeveloperMarkdown") && has_bytes(data, b"```")
+    if !has_doc && !has_fence {
+        let stats = count_bytes_fast(data, toks[job.li])
+        res.counted = true
+        res.code = stats.code
+        res.comments = stats.comments
+        res.blanks = stats.blanks
+        return res
+    }
+    let analysis = if has_doc {
+        analyze_rust_fast(data, idx, toks[job.li])
+    } else {
+        analyze_markdown_fast(data, idx, toks[job.li], toks)
+    }
+    res.counted = true
+    res.code = analysis.stats.code
+    res.comments = analysis.stats.comments
+    res.blanks = analysis.stats.blanks
+    for ch in analysis.children {
+        res.children.push(ChildCount {
+            li: ch.lang_idx, files: ch.files, code: ch.code, comments: ch.comments, blanks: ch.blanks,
+        })
+    }
+    res
+}
+
+priv fn execute_jobs(jobs: Vec<WorkJob>, idx: LangIndex, mut r: Runner) needs { std.sys.Fs, std.tasks.Tasks } {
+    if jobs.is_empty() { return }
+    let n = idx.langs.len()
+    let toks: Vec<FastLang> = []
+    let ti: u64 = 0u64
+    while ti < n {
+        toks.push(FastLang {})
+        ti += 1u64
+    }
+    for job in jobs {
+        let lang = idx.langs[job.li]
+        if !toks[job.li].ready { toks[job.li] = compile_fast(lang) }
+    }
+    let results: Vec<FileResult> = if jobs.len() < 16u64 {
+        let out: Vec<FileResult> = []
+        for job in jobs { out.push(count_job(job, idx, toks)) }
+        out
+    } else {
+        let chunk = if jobs.len() < 256u64 { 1u64 } else if jobs.len() < 2048u64 { 4u64 } else { 16u64 }
+        std.tasks.par_map_dynamic(jobs, chunk, { job => count_job(job, idx, toks) })
+    }
+    let i: u64 = 0u64
+    while i < jobs.len() {
+        merge_result(mut r, idx, jobs[i], results[i].clone())
+        i += 1u64
     }
 }
 
@@ -461,12 +586,12 @@ priv fn print_help() needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { TtyProbe } {
+    provide { TtyProbe, std.tasks.PoolTasks } {
         return run_cli()
     }
 }
 
-priv fn run_cli() -> u8 needs { std.sys.Host, TtyProbe } {
+priv fn run_cli() -> u8 needs { std.sys.Host, TtyProbe, std.tasks.Tasks } {
     let opts = Options {}
     let args = std.os.args()
     let i: u64 = 0u64
@@ -556,11 +681,12 @@ priv fn run_cli() -> u8 needs { std.sys.Host, TtyProbe } {
     }
     if opts.inputs.is_empty() { opts.inputs.push(".") }
 
-    let runner = Runner {}
+    let jobs: Vec<WorkJob> = []
     for input in opts.inputs {
-        run_input(mut runner, opts, idx, input)
+        collect_input(opts, idx, input, mut jobs)
     }
-
+    let runner = Runner {}
+    execute_jobs(jobs, idx, mut runner)
     let color = use_color()
     return render(mut runner, opts, color)
 }

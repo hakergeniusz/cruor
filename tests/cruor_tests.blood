@@ -43,7 +43,7 @@ test "literate markdown counts nonblank as comments" {
 
 test "language index detects Blood and Rust" {
     let idx = build_index(move all_languages())
-    let b = detect_lang(idx, "src/main.blood", "pub fn main() {}")
+    let b = detect_lang_path(idx, "src/main.blood")
     assert b is .Some(_)
     match b {
         .Some(i) => assert idx.langs[i].name == "Blood",
@@ -76,4 +76,72 @@ test "rust doc comments become markdown children" {
     assert a.children[0u64].name == "Markdown"
     assert a.children[0u64].comments == 2u64
     assert a.children[0u64].blanks == 1u64
+}
+
+test "fast scanner matches reference counter including unicode whitespace" {
+    let lang = rust_lang()
+    let tok = compile_fast(lang)
+    let text = "fn main() {\n\t/* a /* nested */ b */\n    let s = \"// not a comment\";\n\u{000c}\n    // real\n\n}\n"
+    let slow = count_text(text, lang)
+    let fast = count_bytes_fast(std.bytes.of_str(text), tok)
+    assert fast.code == slow.code
+    assert fast.comments == slow.comments
+    assert fast.blanks == slow.blanks
+    assert fast.blanks == 2u64
+    assert fast.comments == 2u64
+    assert fast.code == 3u64
+    assert count_bytes_fast(std.bytes.of_str("\u{00a0}\n"), tok).blanks == 1u64
+}
+
+test "fast markdown fences match reference analyzer" {
+    let idx = build_index(move all_languages())
+    let toks: Vec<FastLang> = []
+    let li: u64 = 0u64
+    while li < idx.langs.len() { toks.push(FastLang {}); li += 1u64 }
+    let md_i: u64 = 0u64
+    let bash_i: u64 = 0u64
+    let si: u64 = 0u64
+    while si < idx.langs.len() {
+        if idx.langs[si].key == "Markdown" { md_i = si }
+        if idx.langs[si].key == "Bash" { bash_i = si }
+        si += 1u64
+    }
+    toks[md_i] = compile_fast(idx.langs[md_i])
+    toks[bash_i] = compile_fast(idx.langs[bash_i])
+    let md = idx.langs[md_i]
+    let text = "# hi\n\n```bash\necho hi\n# comment\n\n```\n\ntext\n"
+    let slow = analyze_markdown(text, md, idx)
+    let fast = analyze_markdown_fast(std.bytes.of_str(text), idx, toks[md_i], toks)
+    assert fast.stats.comments == slow.stats.comments
+    assert fast.stats.blanks == slow.stats.blanks
+    assert fast.stats.code == slow.stats.code
+    assert fast.children.len() == 1u64
+    assert fast.children[0u64].name == "BASH"
+    assert fast.children[0u64].code == 1u64
+    assert fast.children[0u64].comments == 1u64
+    assert fast.children[0u64].blanks == 0u64
+    let many = "# hi\n```bash\necho hi\n```\n\n```bash\necho bye\n```\n"
+    let grouped = analyze_markdown(many, md, idx)
+    let grouped_fast = analyze_markdown_fast(std.bytes.of_str(many), idx, toks[md_i], toks)
+    assert grouped_fast.children.len() == 1u64
+    assert grouped_fast.children[0u64].files == 1u64
+    assert grouped_fast.children[0u64].code == 2u64
+    assert grouped_fast.stats.comments == grouped.stats.comments
+    assert grouped_fast.stats.blanks == grouped.stats.blanks
+}
+
+test "fast rust doc comments match reference analyzer" {
+    let idx = build_index(move all_languages())
+    let lang = rust_lang()
+    let tok = compile_fast(lang)
+    let text = "/// doc line\n///\n/// more\nfn main() {}\n//! inner doc\nlet x = 1;\n"
+    let slow = analyze_rust(text, lang, idx)
+    let fast = analyze_rust_fast(std.bytes.of_str(text), idx, tok)
+    assert fast.stats.code == slow.stats.code
+    assert fast.stats.comments == slow.stats.comments
+    assert fast.stats.blanks == slow.stats.blanks
+    assert fast.children.len() == 1u64
+    assert fast.children[0u64].name == "Markdown"
+    assert fast.children[0u64].comments == slow.children[0u64].comments
+    assert fast.children[0u64].blanks == slow.children[0u64].blanks
 }
