@@ -2,4 +2,11 @@ Package {
     name: "cruor"
     version: "0.1.1"
     entry: "cruor.main"
+    ffi: Ffi {
+        symbols: ["cruor_*"]
+        common: Link {
+            c_sources: ["shim/cruor_tty.c"]
+            c_flags: ["-std=c23", "-O2", "-ffunction-sections", "-fdata-sections", "-fno-unwind-tables", "-fno-asynchronous-unwind-tables", "-Wall", "-Wextra", "-Werror"]
+        }
+    }
 }

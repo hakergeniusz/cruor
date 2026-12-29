@@ -50,3 +50,30 @@ test "language index detects Blood and Rust" {
         .None => assert false,
     }
 }
+
+test "markdown fenced blocks become child languages" {
+    let idx = build_index(move all_languages())
+    let md_lang = idx.langs[0u64]
+    let _ = md_lang
+    let md = LangDef { key: "Markdown", name: "Markdown", literate: true }
+    let a = analyze_text("# hi\n\n```bash\necho hi\n# comment\n\n```\n\ntext\n", md, idx)
+    assert a.stats.comments == 4u64
+    assert a.stats.blanks == 2u64
+    assert a.stats.code == 0u64
+    assert a.children.len() == 1u64
+    assert a.children[0u64].name == "BASH"
+    assert a.children[0u64].code == 1u64
+    assert a.children[0u64].comments == 1u64
+    assert a.children[0u64].blanks == 0u64
+}
+
+test "rust doc comments become markdown children" {
+    let idx = build_index(move all_languages())
+    let a = analyze_text("/// doc line\n///\n/// more\nfn main() {}\n", rust_lang(), idx)
+    assert a.stats.code == 1u64
+    assert a.stats.comments == 0u64
+    assert a.children.len() == 1u64
+    assert a.children[0u64].name == "Markdown"
+    assert a.children[0u64].comments == 2u64
+    assert a.children[0u64].blanks == 1u64
+}

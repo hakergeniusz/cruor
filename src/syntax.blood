@@ -226,3 +226,144 @@ pub fn count_text(text: str, lang: LangDef) -> SyntaxStats {
     }
     stats
 }
+
+pub struct ChildStat {
+    pub key: str = ""
+    pub name: str = ""
+    pub lang_idx: u64 = 0u64
+    pub files: u64 = 0u64
+    pub code: u64 = 0u64
+    pub comments: u64 = 0u64
+    pub blanks: u64 = 0u64
+}
+
+pub struct Analysis {
+    pub stats: SyntaxStats = SyntaxStats {}
+    pub children: Vec<ChildStat> = []
+}
+
+fn add_child(mut a: Analysis, key: str, name: str, lang_idx: u64, stats: SyntaxStats) {
+    let i: u64 = 0u64
+    while i < a.children.len() {
+        if a.children[i].key == key {
+            a.children[i].code += stats.code
+            a.children[i].comments += stats.comments
+            a.children[i].blanks += stats.blanks
+            return
+        }
+        i += 1u64
+    }
+    a.children.push(ChildStat {
+        key: key.clone(), name: name.clone(), lang_idx,
+        files: 1u64, code: stats.code, comments: stats.comments, blanks: stats.blanks,
+    })
+}
+
+fn resolve_display(idx: LangIndex, ident: str) -> Option<u64> {
+    let lower = std.text.ascii_lower_str(ident)
+    let i: u64 = 0u64
+    while i < idx.langs.len() {
+        if std.text.ascii_lower_str(idx.langs[i].name) == lower {
+            return .Some(i)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn analyze_rust(text: str, lang: LangDef, idx: LangIndex) -> Analysis {
+    let a = Analysis {}
+    let lines = std.text.lines(text)
+    let parent_lines: Vec<str> = []
+    let n = lines.len()
+    let i: u64 = 0u64
+    while i < n {
+        let trimmed = lines[i].trim_start()
+        if trimmed.starts_with("///") || trimmed.starts_with("//!") {
+            let marker = if trimmed.starts_with("///") { "///".clone() } else { "//!".clone() }
+            let block: Vec<str> = []
+            while i < n && lines[i].trim_start().starts_with(marker) {
+                let line = lines[i].trim_start().clone()
+                block.push(line[3u64..line.len()].clone())
+                i += 1u64
+            }
+            let md_raw = std.text.join(block, "\n")
+            let md_text = md_raw.trim().clone()
+            if !md_text.is_empty() {
+                match resolve_display(idx, "Markdown") {
+                    .Some(mi) => {
+                        let md_lang = idx.langs[mi]
+                        let child_stats = count_text(md_text, md_lang)
+                        add_child(mut a, "Markdown", "Markdown", mi, child_stats)
+                    }
+                    .None => ()
+                }
+            }
+            continue
+        }
+        parent_lines.push(lines[i].clone())
+        i += 1u64
+    }
+    a.stats = count_text(std.text.join(parent_lines, "\n"), lang)
+    a
+}
+
+fn analyze_markdown(text: str, lang: LangDef, idx: LangIndex) -> Analysis {
+    let a = Analysis {}
+    let lines = std.text.lines(text)
+    let parent_lines: Vec<str> = []
+    let n = lines.len()
+    let i: u64 = 0u64
+    while i < n {
+        let line = lines[i].clone()
+        let trimmed = line.trim()
+        if trimmed.starts_with("```") {
+            let ident_raw = trimmed[3u64..trimmed.len()].trim()
+            let ident = ident_raw.split(",")[0u64].trim()
+            let resolved = resolve_display(idx, ident)
+            if resolved is .Some(ci) {
+                let close: u64 = n
+                let j: u64 = i + 1u64
+                while j < n {
+                    if lines[j].trim().starts_with("```") {
+                        close = j
+                        break
+                    }
+                    j += 1u64
+                }
+                let code_lines: Vec<str> = []
+                let k: u64 = i + 1u64
+                while k < close {
+                    code_lines.push(lines[k].clone())
+                    k += 1u64
+                }
+                let code_text = std.text.join(code_lines, "\n")
+                let code_trimmed = code_text.trim().clone()
+                if !code_trimmed.is_empty() {
+                    let child_lang = idx.langs[ci]
+                    let child_stats = count_text(code_trimmed, child_lang)
+                    add_child(mut a, child_lang.key.clone(), child_lang.name.clone(), ci, child_stats)
+                }
+                // Tokei counts the opening and closing code fences as parent comments.
+                parent_lines.push(line.clone())
+                if close < n { parent_lines.push(lines[close].clone()) }
+                i = if close < n { close + 1u64 } else { n }
+                continue
+            }
+        }
+        parent_lines.push(line)
+        i += 1u64
+    }
+    a.stats = count_text(std.text.join(parent_lines, "\n"), lang)
+    a
+}
+
+pub fn analyze_text(text: str, lang: LangDef, idx: LangIndex) -> Analysis {
+    if lang.key == "Rust" { return analyze_rust(text, lang, idx) }
+    if lang.key == "Markdown" || lang.key == "UnrealDeveloperMarkdown" {
+        return analyze_markdown(text, lang, idx)
+    }
+    let a = Analysis {}
+    a.stats = count_text(text, lang)
+    a
+}

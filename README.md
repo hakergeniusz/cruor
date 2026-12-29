@@ -67,10 +67,15 @@ cruor --streaming simple .
 - 334 languages are included (tokei's language database plus Blood).
 - Syntax counting handles blanks, line comments, multi-line comments (with
   nesting), string literals and literate languages.
-- Embedded-language extraction (e.g. Markdown code blocks inside doc
-  comments) and `.gitignore`/config-file handling are not yet ported; hidden
-  files and `.git`/`.hg`/`.svn` directories are skipped unless `--hidden`.
+- Respects `.gitignore`, `.tokeignore` and `.ignore` files (disable with
+  `--no-ignore`); hidden files and `.git`/`.hg`/`.svn` directories are skipped
+  unless `--hidden`.
+- Embedded languages: Markdown fenced code blocks and Rust `///`/`//!` doc
+  comments are extracted and reported as child rows with totals, matching
+  tokei's terminal layout (including ANSI colors on a TTY and `NO_COLOR`).
 - Output formats: terminal table, per-file stats, JSON and streaming rows.
+- Remaining gaps: tokei config files (`tokei.toml`) and HTML/Jupyter
+  embedding are not ported yet.
 
 ## License
 
