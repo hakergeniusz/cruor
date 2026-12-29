@@ -1,0 +1,538 @@
+/// Cruor — count your code, quickly. A native Blood rewrite of tokei.
+namespace cruor
+
+const VERSION: str = "0.1.0"
+
+pub struct Options {
+    pub files: bool = false
+    pub languages: bool = false
+    pub sort: u8 = 0u8
+    pub reverse: bool = false
+    pub types: Vec<str> = []
+    pub excludes: Vec<str> = []
+    pub hidden: bool = false
+    pub num_format: u8 = 0u8
+    pub output_json: bool = false
+    pub streaming: u8 = 0u8
+    pub inputs: Vec<str> = []
+}
+
+pub struct ReportRow {
+    pub path: str = ""
+    pub lines: u64 = 0u64
+    pub code: u64 = 0u64
+    pub comments: u64 = 0u64
+    pub blanks: u64 = 0u64
+}
+
+pub struct Total {
+    pub key: str = ""
+    pub name: str = ""
+    pub files: u64 = 0u64
+    pub lines: u64 = 0u64
+    pub code: u64 = 0u64
+    pub comments: u64 = 0u64
+    pub blanks: u64 = 0u64
+    pub reports: Vec<ReportRow> = []
+}
+
+pub struct Runner {
+    pub totals: Vec<Total> = []
+    pub order: Map<str, u64> = Map.new<str, u64>()
+}
+
+pub struct LangIndex {
+    pub ext: Map<str, u64> = Map.new<str, u64>()
+    pub filenames: Map<str, u64> = Map.new<str, u64>()
+    pub suffixes: Vec<(str, u64)> = []
+    pub shebangs: Vec<(str, u64)> = []
+    pub langs: Vec<LangDef> = []
+}
+
+priv fn out(s: str) needs { std.sys.Stdio } {
+    let b = std.bytes.of_str(s)
+    let _ = try { std.sys.Stdio.write_out(b.view_of())? } catch { std.sys.IoError { .. } => () }
+}
+
+priv fn err(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+
+fn basename(path: str) -> str {
+    let bytes: [u8] = path
+    let n = bytes.len()
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        if bytes[i] == 47u8 { return path[i + 1u64..n].clone() }
+    }
+    path.clone()
+}
+
+fn lower_owned(s: str) -> str {
+    std.text.ascii_lower_str(s).clone()
+}
+
+fn extension_of(name: str) -> str {
+    let bytes: [u8] = name
+    let n = bytes.len()
+    let dot: u64 = n
+    let i: u64 = n
+    while i > 0u64 {
+        i -= 1u64
+        if bytes[i] == 46u8 { dot = i; break }
+    }
+    if dot == n || dot + 1u64 >= n { return "" }
+    lower_owned(name[dot + 1u64..n].clone())
+}
+
+fn build_index(move langs: Vec<LangDef>) -> LangIndex {
+    let idx = LangIndex {}
+    idx.langs = langs
+    let li: u64 = 0u64
+    while li < idx.langs.len() {
+        let l = idx.langs[li]
+        for e in split_items(l.extensions) {
+            let key = lower_owned(e)
+            if !idx.ext.contains(key) { idx.ext.insert(key.clone(), li) }
+        }
+        for f in split_items(l.filenames) {
+            let key = lower_owned(f)
+            if !idx.filenames.contains(key) { idx.filenames.insert(key.clone(), li) }
+        }
+        for suf in split_items(l.path_suffixes) {
+            idx.suffixes.push((lower_owned(suf), li))
+        }
+        for sh in split_items(l.shebangs) {
+            idx.shebangs.push((sh.clone(), li))
+        }
+        li += 1u64
+    }
+    idx
+}
+
+fn shebang_lang(idx: LangIndex, text: str) -> Option<u64> {
+    let first = text.split("\n")[0u64].trim()
+    if !first.starts_with("#!") { return .None }
+    let i: u64 = 0u64
+    while i < idx.shebangs.len() {
+        if first.starts_with(idx.shebangs[i].0) { return .Some(idx.shebangs[i].1) }
+        i += 1u64
+    }
+    // Common `#!/usr/bin/env interpreter` forms.
+    if first.contains(" env ") {
+        let parts = first.split_whitespace()
+        if parts.len() >= 2u64 {
+            let interp = std.text.ascii_lower_str(parts[parts.len() - 1u64])
+            let j: u64 = 0u64
+            while j < idx.langs.len() {
+                let key = std.text.ascii_lower_str(idx.langs[j].key)
+                if key == interp || (interp == "python" && key == "python") { return .Some(j) }
+                j += 1u64
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+fn detect_lang(idx: LangIndex, path: str, text: str) -> Option<u64> {
+    let base = basename(path)
+    let lower_base = std.text.ascii_lower_str(base)
+    let full_lower = std.text.ascii_lower_str(path)
+    let si: u64 = 0u64
+    while si < idx.suffixes.len() {
+        if full_lower.ends_with(idx.suffixes[si].0) { return .Some(idx.suffixes[si].1) }
+        si += 1u64
+    }
+    let fname = idx.filenames.lookup(lower_base)
+    if fname is .Some(v) { return .Some(v) }
+    let ext = extension_of(base)
+    if !ext.is_empty() {
+        let hit = idx.ext.lookup(ext)
+        if hit is .Some(v) { return .Some(v) }
+    }
+    shebang_lang(idx, text)
+}
+
+fn type_allowed(opts: Options, lang: LangDef) -> bool {
+    if opts.types.is_empty() { return true }
+    let key = std.text.ascii_lower_str(lang.key)
+    let name = std.text.ascii_lower_str(lang.name)
+    for t in opts.types {
+        if t == key || t == name { return true }
+    }
+    false
+}
+
+fn excluded(opts: Options, path: str) -> bool {
+    for pat in opts.excludes {
+        if path.contains(pat) { return true }
+    }
+    false
+}
+
+priv fn process_file(mut r: Runner, opts: Options, idx: LangIndex, path: str) needs { std.sys.Fs } {
+    if excluded(opts, path) { return }
+    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => return }
+    let text = std.text.from_utf8_lossy(data)
+    let found = detect_lang(idx, path, text)
+    let li = match found {
+        .Some(v) => v,
+        .None => return,
+    }
+    let lang = idx.langs[li]
+    if !type_allowed(opts, lang) { return }
+    let stats = count_text(text, lang)
+    let lines = stats.code + stats.comments + stats.blanks
+    let row = ReportRow { path: path.clone(), lines, code: stats.code, comments: stats.comments, blanks: stats.blanks }
+    match r.order.lookup(lang.key.clone()) {
+        .Some(ti) => {
+            let i = ti
+            r.totals[i].files += 1u64
+            r.totals[i].lines += lines
+            r.totals[i].code += stats.code
+            r.totals[i].comments += stats.comments
+            r.totals[i].blanks += stats.blanks
+            r.totals[i].reports.push(row)
+        }
+        .None => {
+            let ti = r.totals.len()
+            let new_total = Total {
+                key: lang.key.clone(), name: lang.name.clone(), files: 1u64,
+                lines, code: stats.code, comments: stats.comments, blanks: stats.blanks,
+                reports: [row],
+            }
+            r.totals.push(new_total)
+            r.order.insert(lang.key.clone(), ti)
+        }
+    }
+}
+
+priv fn walk(mut r: Runner, opts: Options, idx: LangIndex, path: str) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(path)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        let name = e.name.clone()
+        let full = std.path.join(path, name.clone())
+        if !opts.hidden && name.starts_with(".") { continue }
+        match e.kind {
+            .Dir => {
+                if name == ".git" || name == ".hg" || name == ".svn" { continue }
+                walk(mut r, opts, idx, full)
+            }
+            .File => process_file(mut r, opts, idx, full),
+            _ => (),
+        }
+    }
+}
+
+priv fn run_input(mut r: Runner, opts: Options, idx: LangIndex, path: str) needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => return }
+    match st.kind {
+        .Dir => walk(mut r, opts, idx, path),
+        .File => process_file(mut r, opts, idx, path),
+        _ => (),
+    }
+}
+
+fn pad_right(s: str, width: u64) -> str {
+    let out = s.clone()
+    let n = out.len()
+    let i: u64 = n
+    while i < width { out.push(" "); i += 1u64 }
+    out
+}
+
+fn pad_left(s: str, width: u64) -> str {
+    let out: str = ""
+    let n = s.len()
+    let i: u64 = n
+    while i < width { out.push(" "); i += 1u64 }
+    out.push(s)
+    out
+}
+
+fn num_str(v: u64, style: u8) -> str {
+    let raw = "${v}"
+    if style == 0u8 { return raw }
+    let sep = if style == 1u8 { "," } else if style == 2u8 { "." } else { "_" }
+    let out: str = ""
+    let n = raw.len()
+    let i: u64 = 0u64
+    while i < n {
+        if i > 0u64 && (n - i) % 3u64 == 0u64 { out.push(sep) }
+        out.push(raw[i..i + 1u64])
+        i += 1u64
+    }
+    out
+}
+
+fn metric(t: Total, sort: u8) -> u64 {
+    match sort {
+        1u8 => t.lines,
+        2u8 => t.blanks,
+        3u8 => t.code,
+        4u8 => t.comments,
+        _ => t.files,
+    }
+}
+
+fn json_escape(s: str) -> str {
+    let out: str = ""
+    let bytes: [u8] = s
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == 34u8 { out.push("\\\"") }
+        else if b == 92u8 { out.push("\\\\") }
+        else if b == 10u8 { out.push("\\n") }
+        else if b == 13u8 { out.push("\\r") }
+        else if b == 9u8 { out.push("\\t") }
+        else { out.push(s[i..i + 1u64]) }
+        i += 1u64
+    }
+    out
+}
+
+priv fn print_languages(idx: LangIndex) needs { std.sys.Stdio } {
+    out("Language                 Extensions\n")
+    out("-------------------------------------\n")
+    let i: u64 = 0u64
+    while i < idx.langs.len() {
+        let l = idx.langs[i]
+        let exts = std.text.join(split_items(l.extensions), ",")
+        let line = "${pad_right(l.name.clone(), 24u64)} ${exts}\n"
+        out(line)
+        i += 1u64
+    }
+}
+
+priv fn print_help() needs { std.sys.Stdio } {
+    out("Count your code, quickly. (Cruor, a Blood rewrite of tokei)\n\n")
+    out("Usage: cruor [OPTIONS] [input]...\n\n")
+    out("Options:\n")
+    out("  -f, --files              Print statistics for individual files\n")
+    out("  -l, --languages          Print supported languages and extensions\n")
+    out("  -s, --sort <column>      Sort by files|lines|blanks|code|comments\n")
+    out("  -r, --rsort <column>     Reverse sort\n")
+    out("  -t, --types <list>       Only count these languages (comma-separated)\n")
+    out("  -e, --exclude <pattern>  Ignore paths containing pattern\n")
+    out("      --hidden             Count hidden files and directories\n")
+    out("  -n, --num-format <fmt>   plain|commas|dots|underscores\n")
+    out("  -o, --output <format>    json\n")
+    out("      --streaming <fmt>    simple|json\n")
+    out("  -V, --version            Print version\n")
+    out("  -h, --help               Print help\n")
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let opts = Options {}
+    let args = std.os.args()
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "-h" || a == "--help" {
+            print_help()
+            return 0u8
+        } else if a == "-V" || a == "--version" {
+            out("cruor ${VERSION}\n")
+            return 0u8
+        } else if a == "-f" || a == "--files" {
+            opts.files = true
+        } else if a == "-l" || a == "--languages" {
+            opts.languages = true
+        } else if a == "--hidden" {
+            opts.hidden = true
+        } else if a == "-C" || a == "--compact" || a == "--no-ignore" || a == "--no-ignore-parent" || a == "--no-ignore-dot" || a == "--no-ignore-vcs" {
+            // accepted no-op flags (ignore rules are not implemented yet)
+        } else if a == "-s" || a == "--sort" || a == "-r" || a == "--rsort" {
+            if i + 1u64 >= args.len() {
+                err("error: missing value for ${a}\n")
+                return 2u8
+            }
+            i += 1u64
+            let col = std.text.ascii_lower_str(args[i])
+            let m: u8 = if col == "lines" { 1u8 } else if col == "blanks" { 2u8 } else if col == "code" { 3u8 } else if col == "comments" { 4u8 } else { 0u8 }
+            opts.sort = m
+            if a == "-r" || a == "--rsort" { opts.reverse = true }
+        } else if a == "-t" || a == "--types" {
+            if i + 1u64 >= args.len() {
+                err("error: missing value for ${a}\n")
+                return 2u8
+            }
+            i += 1u64
+            for t in args[i].split(",") {
+                if !t.is_empty() { opts.types.push(std.text.ascii_lower_str(t)) }
+            }
+        } else if a == "-e" || a == "--exclude" {
+            if i + 1u64 >= args.len() {
+                err("error: missing value for ${a}\n")
+                return 2u8
+            }
+            i += 1u64
+            opts.excludes.push(args[i].clone())
+        } else if a == "-n" || a == "--num-format" {
+            if i + 1u64 >= args.len() {
+                err("error: missing value for ${a}\n")
+                return 2u8
+            }
+            i += 1u64
+            let fmt = std.text.ascii_lower_str(args[i])
+            opts.num_format = if fmt == "commas" { 1u8 } else if fmt == "dots" { 2u8 } else if fmt == "underscores" { 3u8 } else { 0u8 }
+        } else if a == "-o" || a == "--output" {
+            if i + 1u64 >= args.len() {
+                err("error: missing value for ${a}\n")
+                return 2u8
+            }
+            i += 1u64
+            if std.text.ascii_lower_str(args[i]) == "json" { opts.output_json = true }
+        } else if a == "--streaming" {
+            if i + 1u64 >= args.len() {
+                err("error: missing value for ${a}\n")
+                return 2u8
+            }
+            i += 1u64
+            let mode = std.text.ascii_lower_str(args[i])
+            opts.streaming = if mode == "json" { 2u8 } else { 1u8 }
+        } else if a == "-c" || a == "--columns" {
+            if i + 1u64 < args.len() { i += 1u64 }
+        } else if a.starts_with("-") && a != "-" {
+            err("error: unexpected argument '${a}' found\n")
+            return 2u8
+        } else {
+            opts.inputs.push(a)
+        }
+        i += 1u64
+    }
+
+    let idx = build_index(move all_languages())
+    if opts.languages {
+        print_languages(idx)
+        return 0u8
+    }
+    if opts.inputs.is_empty() { opts.inputs.push(".") }
+
+    let runner = Runner {}
+    for input in opts.inputs {
+        run_input(mut runner, opts, idx, input)
+    }
+
+    return render(mut runner, opts)
+}
+
+priv fn cmp_total(a: Total, b: Total, sort: u8, reverse: bool) -> i32 {
+    let av = metric(a, sort)
+    let bv = metric(b, sort)
+    if av == bv {
+        if a.name < b.name { return if reverse { 1i32 } else { -1i32 } }
+        if a.name > b.name { return if reverse { -1i32 } else { 1i32 } }
+        return 0i32
+    }
+    if av < bv { return if reverse { 1i32 } else { -1i32 } }
+    if reverse { -1i32 } else { 1i32 }
+}
+
+priv fn render(mut r: Runner, opts: Options) -> u8 needs { std.sys.Stdio } {
+    let indices: Vec<u64> = []
+    let i: u64 = 0u64
+    while i < r.totals.len() {
+        indices.push(i)
+        i += 1u64
+    }
+    let swapped = true
+    while swapped {
+        swapped = false
+        let j: u64 = 0u64
+        while j + 1u64 < indices.len() {
+            let a = r.totals[indices[j]]
+            let b = r.totals[indices[j + 1u64]]
+            if cmp_total(a, b, opts.sort, opts.reverse) > 0i32 {
+                let tmp = indices[j]
+                indices[j] = indices[j + 1u64]
+                indices[j + 1u64] = tmp
+                swapped = true
+            }
+            j += 1u64
+        }
+    }
+
+    if opts.streaming > 0u8 {
+        let k: u64 = 0u64
+        while k < indices.len() {
+            let t = r.totals[indices[k]]
+            for rep in t.reports {
+                if opts.streaming == 2u8 {
+                    out("{\"language\":\"${json_escape(t.name.clone())}\",\"path\":\"${json_escape(rep.path.clone())}\",\"lines\":${rep.lines},\"blanks\":${rep.blanks},\"code\":${rep.code},\"comments\":${rep.comments}}\n")
+                } else {
+                    out("${t.name}\t${rep.path}\t${rep.lines}\t${rep.blanks}\t${rep.code}\t${rep.comments}\n")
+                }
+            }
+            k += 1u64
+        }
+        return 0u8
+    }
+
+    if opts.output_json {
+        out("{")
+        let k: u64 = 0u64
+        while k < indices.len() {
+            let t = r.totals[indices[k]]
+            if k > 0u64 { out(",") }
+            out("\"${json_escape(t.name.clone())}\":{\"blanks\":${t.blanks},\"code\":${t.code},\"comments\":${t.comments},\"reports\":[")
+            let ri: u64 = 0u64
+            while ri < t.reports.len() {
+                let rep = t.reports[ri]
+                if ri > 0u64 { out(",") }
+                out("{\"stats\":{\"blanks\":${rep.blanks},\"code\":${rep.code},\"comments\":${rep.comments},\"blobs\":{}},\"name\":\"${json_escape(rep.path.clone())}\"}")
+                ri += 1u64
+            }
+            out("],\"children\":{},\"inaccurate\":false}")
+            k += 1u64
+        }
+        let tb: u64 = 0u64
+        let tc: u64 = 0u64
+        let tcom: u64 = 0u64
+        let tf: u64 = 0u64
+        let tl: u64 = 0u64
+        let kk: u64 = 0u64
+        while kk < indices.len() {
+            let t = r.totals[indices[kk]]
+            tf += t.files; tl += t.lines; tc += t.code; tcom += t.comments; tb += t.blanks
+            kk += 1u64
+        }
+        if indices.len() > 0u64 { out(",") }
+        out("\"Total\":{\"blanks\":${tb},\"code\":${tc},\"comments\":${tcom},\"reports\":[],\"children\":{},\"inaccurate\":false}}\n")
+        return 0u8
+    }
+
+    let name_w: u64 = 16u64
+    let num_w: u64 = 12u64
+    out("===============================================================================\n")
+    out("${pad_right(" Language", name_w)}${pad_left("Files", num_w)}${pad_left("Lines", num_w)}${pad_left("Code", num_w)}${pad_left("Comments", num_w)}${pad_left("Blanks", num_w)}\n")
+    out("===============================================================================\n")
+
+    let tf: u64 = 0u64
+    let tl: u64 = 0u64
+    let tc: u64 = 0u64
+    let tcom: u64 = 0u64
+    let tb: u64 = 0u64
+    let k: u64 = 0u64
+    while k < indices.len() {
+        let t = r.totals[indices[k]]
+        tf += t.files; tl += t.lines; tc += t.code; tcom += t.comments; tb += t.blanks
+        out("${pad_right(" ${t.name.clone()}", name_w)}${pad_left(num_str(t.files, opts.num_format), num_w)}${pad_left(num_str(t.lines, opts.num_format), num_w)}${pad_left(num_str(t.code, opts.num_format), num_w)}${pad_left(num_str(t.comments, opts.num_format), num_w)}${pad_left(num_str(t.blanks, opts.num_format), num_w)}\n")
+        if opts.files {
+            let ri: u64 = 0u64
+            while ri < t.reports.len() {
+                let rep = t.reports[ri]
+                out("${pad_right(" ${rep.path.clone()}", 40u64)}${pad_left(num_str(rep.lines, opts.num_format), 8u64)}${pad_left(num_str(rep.code, opts.num_format), 8u64)}${pad_left(num_str(rep.comments, opts.num_format), 8u64)}${pad_left(num_str(rep.blanks, opts.num_format), 8u64)}\n")
+                ri += 1u64
+            }
+        }
+        k += 1u64
+    }
+    out("-------------------------------------------------------------------------------\n")
+    out("${pad_right(" Total", name_w)}${pad_left(num_str(tf, opts.num_format), num_w)}${pad_left(num_str(tl, opts.num_format), num_w)}${pad_left(num_str(tc, opts.num_format), num_w)}${pad_left(num_str(tcom, opts.num_format), num_w)}${pad_left(num_str(tb, opts.num_format), num_w)}\n")
+    out("===============================================================================\n")
+    0u8
+}

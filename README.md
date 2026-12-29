@@ -1,0 +1,60 @@
+# Cruor
+
+**Cruor** (Latin for blood) is a native [Blood](https://github.com/anomalyco/blood)
+rewrite of [tokei](https://github.com/XAMPPRocky/tokei): count your code,
+quickly.
+
+## Build
+
+Requires Blood 0.0.26 (Clang 18+).
+
+```sh
+blood check
+blood test --release
+blood build --release cruor.main -o cruor
+./cruor .
+```
+
+## Usage
+
+```sh
+cruor [OPTIONS] [input]...
+
+  -f, --files              print per-file statistics
+  -l, --languages          list supported languages and extensions
+  -s, --sort <column>      sort by files|lines|blanks|code|comments
+  -r, --rsort <column>     reverse sort
+  -t, --types <list>       only count comma-separated language names
+  -e, --exclude <pattern>  ignore paths containing pattern
+      --hidden             include hidden files and directories
+  -n, --num-format <fmt>   plain|commas|dots|underscores
+  -o, --output json        JSON output
+      --streaming <fmt>    simple|json per-file stream
+  -V, --version            print version
+  -h, --help               print help
+```
+
+Examples:
+
+```sh
+cruor src
+cruor --files -s code src
+cruor -t Rust,Blood -o json .
+cruor --streaming simple .
+```
+
+## Status and limitations
+
+- 334 languages are included (tokei's language database plus Blood).
+- Syntax counting handles blanks, line comments, multi-line comments (with
+  nesting), string literals and literate languages.
+- Embedded-language extraction (e.g. Markdown code blocks inside doc
+  comments) and `.gitignore`/config-file handling are not yet ported; hidden
+  files and `.git`/`.hg`/`.svn` directories are skipped unless `--hidden`.
+- Output formats: terminal table, per-file stats, JSON and streaming rows.
+
+## License
+
+The Blood rewrite is licensed under MITNC-1.0 (see `LICENSE`). tokei's
+language database and behavior remain under MIT OR Apache-2.0; notices are in
+`NOTICE` and `LICENSES/`.

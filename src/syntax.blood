@@ -1,0 +1,228 @@
+/// Line classifier ported from tokei's syntax counter (comment/string aware).
+namespace cruor
+
+@derive(Copy)
+pub struct SyntaxStats {
+    pub code: u64 = 0u64
+    pub blanks: u64 = 0u64
+    pub comments: u64 = 0u64
+}
+
+pub struct Cmt {
+    pub start: str = ""
+    pub end: str = ""
+    pub nested: bool = false
+}
+
+pub struct Quote {
+    pub start: str = ""
+    pub end: str = ""
+}
+
+pub fn split_items(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.is_empty() { return out }
+    for part in s.split("\n") {
+        if !part.is_empty() { out.push(part.clone()) }
+    }
+    out
+}
+
+pub fn split_pairs(s: str) -> Vec<Cmt> {
+    let out: Vec<Cmt> = []
+    if s.is_empty() { return out }
+    for part in s.split("\n") {
+        let cols = part.split("\t")
+        if cols.len() >= 2u64 {
+            out.push(Cmt { start: cols[0u64].clone(), end: cols[1u64].clone(), nested: false })
+        }
+    }
+    out
+}
+
+fn split_quotes(s: str) -> Vec<Quote> {
+    let out: Vec<Quote> = []
+    if s.is_empty() { return out }
+    for part in s.split("\n") {
+        let cols = part.split("\t")
+        if cols.len() >= 2u64 {
+            out.push(Quote { start: cols[0u64].clone(), end: cols[1u64].clone() })
+        }
+    }
+    out
+}
+
+fn match_at(bytes: [u8], pos: u64, token: str) -> bool {
+    let tb: [u8] = token
+    if tb.len() == 0u64 || pos + tb.len() > bytes.len() { return false }
+    let i: u64 = 0u64
+    while i < tb.len() {
+        if bytes[pos + i] != tb[i] { return false }
+        i += 1u64
+    }
+    true
+}
+
+fn ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 13u8
+}
+
+/// Count code, comment and blank lines for one decoded file.
+pub fn count_text(text: str, lang: LangDef) -> SyntaxStats {
+    let stats = SyntaxStats {}
+    let lines = std.text.lines(text)
+
+    if lang.literate {
+        for line in lines {
+            if line.trim().is_empty() { stats.blanks += 1u64 } else { stats.comments += 1u64 }
+        }
+        return stats
+    }
+
+    let line_comments = split_items(lang.line_comments)
+    let blocks = split_pairs(lang.multi_line)
+    let nested_pairs = split_pairs(lang.nested_comments)
+    for p in nested_pairs {
+        blocks.push(Cmt { start: p.start.clone(), end: p.end.clone(), nested: true })
+    }
+    let quotes = split_quotes(lang.quotes)
+    let doc_quotes = split_quotes(lang.doc_quotes)
+    for q in doc_quotes {
+        quotes.push(Quote { start: q.start.clone(), end: q.end.clone() })
+    }
+    let verbatim = split_quotes(lang.verbatim_quotes)
+    for q in verbatim {
+        quotes.push(Quote { start: q.start.clone(), end: q.end.clone() })
+    }
+
+    let in_comment = false
+    let nested = false
+    let depth: u64 = 0u64
+    let comment_start = ""
+    let comment_end = ""
+    let in_string = false
+    let escaped = false
+    let string_end = ""
+
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.is_empty() && !in_comment && !in_string {
+            stats.blanks += 1u64
+            continue
+        }
+        let bytes: [u8] = line
+        let len = bytes.len()
+        let pos: u64 = 0u64
+        let has_code = false
+        let saw_comment = in_comment
+        let started_in_comment = in_comment
+        let started_in_string = in_string
+        if started_in_string { has_code = true }
+
+        while pos < len {
+            if in_comment {
+                if nested && match_at(bytes, pos, comment_start) {
+                    depth += 1u64
+                    let sl: u64 = comment_start.len()
+                    pos += sl
+                    continue
+                }
+                if match_at(bytes, pos, comment_end) {
+                    let el: u64 = comment_end.len()
+                    if depth > 1u64 {
+                        depth -= 1u64
+                    } else {
+                        in_comment = false
+                        depth = 0u64
+                    }
+                    pos += el
+                    continue
+                }
+                pos += 1u64
+                continue
+            }
+            if in_string {
+                if escaped {
+                    escaped = false
+                    pos += 1u64
+                    continue
+                }
+                if bytes[pos] == 92u8 {
+                    escaped = true
+                    pos += 1u64
+                    continue
+                }
+                if match_at(bytes, pos, string_end) {
+                    let el: u64 = string_end.len()
+                    in_string = false
+                    pos += el
+                    continue
+                }
+                pos += 1u64
+                continue
+            }
+
+            // Plain mode: block comments, quotes, then line comments.
+            let handled = false
+            let bi: u64 = 0u64
+            while bi < blocks.len() {
+                if match_at(bytes, pos, blocks[bi].start) {
+                    in_comment = true
+                    saw_comment = true
+                    depth = 1u64
+                    comment_start = blocks[bi].start.clone()
+                    comment_end = blocks[bi].end.clone()
+                    nested = blocks[bi].nested || lang.nested
+                    let sl: u64 = blocks[bi].start.len()
+                    pos += sl
+                    handled = true
+                    break
+                }
+                bi += 1u64
+            }
+            if handled { continue }
+
+            let qi: u64 = 0u64
+            while qi < quotes.len() {
+                if match_at(bytes, pos, quotes[qi].start) {
+                    in_string = true
+                    escaped = false
+                    string_end = quotes[qi].end.clone()
+                    has_code = true
+                    let sl: u64 = quotes[qi].start.len()
+                    pos += sl
+                    handled = true
+                    break
+                }
+                qi += 1u64
+            }
+            if handled { continue }
+
+            let li: u64 = 0u64
+            while li < line_comments.len() {
+                if match_at(bytes, pos, line_comments[li]) {
+                    saw_comment = true
+                    pos = len
+                    handled = true
+                    break
+                }
+                li += 1u64
+            }
+            if handled { continue }
+
+            if !ascii_ws(bytes[pos]) { has_code = true }
+            pos += 1u64
+        }
+
+        if has_code {
+            stats.code += 1u64
+        } else if saw_comment || started_in_comment {
+            stats.comments += 1u64
+        } else if started_in_string {
+            stats.code += 1u64
+        } else {
+            stats.blanks += 1u64
+        }
+    }
+    stats
+}

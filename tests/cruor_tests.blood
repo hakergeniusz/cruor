@@ -1,0 +1,52 @@
+namespace cruor
+
+fn rust_lang() -> LangDef {
+    LangDef {
+        key: "Rust",
+        name: "Rust",
+        extensions: "rs",
+        line_comments: "//",
+        multi_line: "/*\t*/",
+        quotes: "\"\t\"",
+        doc_quotes: "\"\"\"\t\"\"\"",
+        nested: true,
+    }
+}
+
+test "counts code blanks and line comments" {
+    let s = count_text("fn main() {\n\n    // hello\n    let x = 1;\n}\n", rust_lang())
+    assert s.code == 3u64
+    assert s.blanks == 1u64
+    assert s.comments == 1u64
+}
+
+test "block comments and nested comments" {
+    let s = count_text("let a = 1; /* comment */\n/* start\n   middle\n*/\nlet b = 2;\n", rust_lang())
+    assert s.code == 2u64
+    assert s.comments == 3u64
+    assert s.blanks == 0u64
+}
+
+test "comment markers inside strings stay code" {
+    let s = count_text("let url = \"http://example.com/*x*/\";\n", rust_lang())
+    assert s.code == 1u64
+    assert s.comments == 0u64
+}
+
+test "literate markdown counts nonblank as comments" {
+    let md = LangDef { key: "Markdown", name: "Markdown", literate: true }
+    let s = count_text("# Title\n\ntext\n", md)
+    assert s.comments == 2u64
+    assert s.blanks == 1u64
+    assert s.code == 0u64
+}
+
+test "language index detects Blood and Rust" {
+    let idx = build_index(move all_languages())
+    let b = detect_lang(idx, "src/main.blood", "pub fn main() {}")
+    assert b is .Some(_)
+    match b {
+        .Some(i) => assert idx.langs[i].name == "Blood",
+        .None => assert false,
+    }
+}

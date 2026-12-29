@@ -1,0 +1,8 @@
+Cruor is a native Blood rewrite of tokei (https://github.com/XAMPPRocky/tokei).
+
+The language database in data/languages.json and the counting behavior are
+derived from tokei, Copyright (c) 2016-present XAMPPRocky and contributors,
+licensed under MIT OR Apache-2.0. License texts are preserved in
+LICENSES/tokei-MIT.txt and LICENSES/tokei-APACHE.txt.
+
+The Blood rewrite is licensed under MITNC-1.0; see LICENSE.

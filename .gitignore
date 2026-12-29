@@ -1,0 +1,24 @@
+# Build output
+/cruor
+/target/
+/dist/
+/build/
+
+# Secrets
+.env
+.env.*
+secrets.*
+secret.*
+*.key
+*.pem
+*.secret
+*.enc
+id_*
+.ssh/
+
+# Noise
+node_modules/
+__pycache__/
+*.log
+*.tmp
+*.cache
